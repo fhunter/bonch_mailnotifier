@@ -3,29 +3,47 @@
 
 import sys
 import os
-import glob
-import re
 import signal
+import gssapi
+from imapclient import IMAPClient
 from PyQt5 import QtGui, QtCore, QtWidgets
 
-def get_counts(maildir):
-    full = len(maildir)
-    re_flag_s = re.compile(":2,.*S.*$")
-    read = sum(re_flag_s.search(i) is not None for i in maildir)
-    return {'full': full, 'unread': full-read}
+IMAP_HOST = "mail.pivt.spbgut.ru"
 
-def scan_dir(maildir):
-    temp  = glob.glob(maildir + "/cur/**", recursive=True)
-    temp += glob.glob(maildir + "/new/**", recursive=True)
-    temp += glob.glob(maildir + "/.*/cur/**", recursive=True)
-    temp += glob.glob(maildir + "/.*/new/**", recursive=True)
-    temp  = [i for i in temp if os.path.isfile(i)]
-    return {"/":get_counts(temp)}
+def gssapi_callback(challenge: bytes, ctx: gssapi.SecurityContext) -> bytes:
+    if not ctx.complete:
+        out_token = ctx.step(challenge if challenge else None)
+        return out_token if out_token else b""
+    ctx.unwrap(challenge)
+    return ctx.wrap(b"\x01\x00\x00\x00", encrypt=False).message
 
 def totals(datalist):
     full = sum(i["full"] for i in datalist.values())
     unread = sum(i["unread"] for i in datalist.values())
     return (unread, full)
+
+def fetch_imap(host):
+    service_name = gssapi.Name(f"imap@{host}", gssapi.NameType.hostbased_service)
+    ctx = gssapi.SecurityContext(name=service_name, usage="initiate")
+    result = (None, None)
+    with IMAPClient(host, ssl=True) as client:
+        # Authenticate via the underlying imaplib connection using GSSAPI
+        client._imap.authenticate("GSSAPI", lambda ch: gssapi_callback(ch, ctx))
+
+        # Fetch counts for specific folders cleanly
+        statuses = [
+            client.folder_status(
+                folder,
+                ["MESSAGES", "UNSEEN"]
+                ) for _, _, folder in client.list_folders()
+            ]
+        result=[0,0]
+        t=[b"MESSAGES",b"UNSEEN"]
+        for i in statuses:
+            for k in enumerate(t):
+                result[k[0]]=result[k[0]]+ i[k[1]]
+    return result
+
 
 class SystemTrayIcon(QtWidgets.QSystemTrayIcon):
 
@@ -38,12 +56,12 @@ class SystemTrayIcon(QtWidgets.QSystemTrayIcon):
         self.setContextMenu(self.menu)
         self.maildir = os.environ["HOME"] + "/Maildir"
         self.timer = QtCore.QTimer()
-        self.timer.timeout.connect(self.read_maildir)
-        self.mails = {}
+        self.timer.timeout.connect(self.read_mail)
+        self.mails = None
         self.tool_tip = ""
         self.unread_icon = QtGui.QIcon.fromTheme("mail-message-new")
         self.normal_icon = QtGui.QIcon.fromTheme("mail-read")
-        self.read_maildir()
+        self.read_mail()
         self.timer.start(5*60*1000) # Every 5 minutes - recheck the mailbox
 
     def update_tooltip(self):
@@ -55,7 +73,7 @@ class SystemTrayIcon(QtWidgets.QSystemTrayIcon):
 
     def update_icon(self):
         if self.mails:
-            unread = totals(self.mails)[0]
+            unread = self.mails[1]
         else:
             unread = 0
         if unread == 0:
@@ -64,10 +82,13 @@ class SystemTrayIcon(QtWidgets.QSystemTrayIcon):
             self.setIcon(self.unread_icon)
 
     def update_quota_menu(self):
-        self.tool_tip = u"Непрочтённых %d из %d писем" % totals(self.mails)
+        if self.mails:
+            self.tool_tip = f"Непрочтённых {self.mails[1]} из {self.mails[0]} писем"
+        else:
+            self.tool_tip = "Нет данных"
 
-    def read_maildir(self):
-        self.mails = scan_dir(self.maildir)
+    def read_mail(self):
+        self.mails = fetch_imap(IMAP_HOST)
         self.update_quota_menu()
         self.update_icon()
         self.update_tooltip()

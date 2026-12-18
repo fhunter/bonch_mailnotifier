@@ -1,8 +1,8 @@
 Package: pivtmailnotify
 Architecture: all
-Version: 0.0.4
+Version: 0.0.5
 Maintainer: Nikolay Zamotaev <fhunter@srv-1.dcti.sut.ru>
-Depends: python3, python3-qtpy
+Depends: python3, python3-qtpy, python3-imapclient, python3-gssapi
 Priority: optional
 Homepage: https://github.com/fhunter/bonch_mailnotifier/
 Description: Mail notification script for PIVT department
